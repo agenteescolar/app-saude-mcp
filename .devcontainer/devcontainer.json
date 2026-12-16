@@ -1,0 +1,18 @@
+{
+  "name": "app-saude-mcp (fase 0)",
+  "image": "mcr.microsoft.com/devcontainers/python:1-3.12-bookworm",
+  "postCreateCommand": "python -m pip install --user uv && cd server && uv sync && mkdir -p ../dados/saida",
+  "secrets": {
+    "GOOGLE_CLIENT_ID": {
+      "description": "ID do cliente OAuth (tipo App para computador) do seu projeto no Google Cloud. Veja o README, passo 3."
+    },
+    "GOOGLE_CLIENT_SECRET": {
+      "description": "Chave secreta do mesmo cliente OAuth."
+    }
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": ["charliermarsh.ruff", "ms-python.python"]
+    }
+  }
+}

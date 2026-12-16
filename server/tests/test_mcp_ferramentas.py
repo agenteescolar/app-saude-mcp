@@ -128,6 +128,19 @@ async def test_passos_de_um_dia_sao_o_total_desduplicado(banco: sa.Engine) -> No
 
 
 @pytest.mark.anyio
+async def test_status_mostra_o_registro_mais_recente_de_cada_fluxo(banco: sa.Engine) -> None:
+    r = await _chamar(banco, "get_sync_status")
+    fluxos = {f["data_type"]: f for f in r.structured_content["streams"]}
+    with banco.connect() as con:
+        ultimo = con.scalar(
+            sa.select(sa.func.max(e.records.c.ref_time)).where(e.records.c.record_type == "steps")
+        )
+    assert ultimo is not None
+    assert fluxos["pontos:steps"]["latest_record_at"] == ultimo.astimezone(UTC).isoformat()
+    assert fluxos["rollup:steps"]["latest_record_at"] == ultimo.astimezone(UTC).isoformat()
+
+
+@pytest.mark.anyio
 async def test_falta_de_dado_aparece_em_missing_days(banco: sa.Engine) -> None:
     r = await _chamar(banco, "get_daily_summary", start_date="2026-11-28", end_date="2026-12-02")
     assert r.structured_content["missing_days"][:3] == ["2026-11-28", "2026-11-29", "2026-11-30"]

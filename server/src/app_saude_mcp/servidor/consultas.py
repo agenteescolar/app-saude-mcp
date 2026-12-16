@@ -413,9 +413,9 @@ def sync_status(con: sa.Connection, fuso: str) -> SyncStatus:
     for linha in con.execute(
         sa.select(e.sync_state).where(e.sync_state.c.provider == PROVIDER).order_by("stream")
     ):
-        ultimo = con.scalar(
-            sa.select(sa.func.max(e.records.c.ref_time)).where(_ativos(linha.stream))
-        )
+        # O fluxo se chama "pontos:<tipo>" ou "rollup:<tipo>"; os registros guardam só o tipo.
+        tipo = linha.stream.split(":", 1)[-1]
+        ultimo = con.scalar(sa.select(sa.func.max(e.records.c.ref_time)).where(_ativos(tipo)))
         fluxos.append(
             FluxoStatus(
                 data_type=linha.stream,

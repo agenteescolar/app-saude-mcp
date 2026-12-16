@@ -1,6 +1,8 @@
 {
-  "name": "app-saude-mcp (fase 0)",
-  "image": "mcr.microsoft.com/devcontainers/python:1-3.12-bookworm",
+  "name": "app-saude-mcp",
+  "dockerComposeFile": "docker-compose.yml",
+  "service": "app",
+  "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",
   "postCreateCommand": "python -m pip install --user uv && cd server && uv sync && mkdir -p ../dados/saida",
   "secrets": {
     "GOOGLE_CLIENT_ID": {
@@ -8,6 +10,9 @@
     },
     "GOOGLE_CLIENT_SECRET": {
       "description": "Chave secreta do mesmo cliente OAuth."
+    },
+    "GOOGLE_TOKEN_KEK": {
+      "description": "Chave mestra que cifra o token do Google no banco (fase 1). Gere com: cd server && uv run coletor gerar-chave"
     }
   },
   "customizations": {

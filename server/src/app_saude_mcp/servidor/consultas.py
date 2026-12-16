@@ -47,9 +47,20 @@ class ErroParametro(ValueError):
 #: Métricas de ``daily_summary``: unidade e descrição curta.
 METRICAS_DIARIAS: dict[str, tuple[str, str]] = {
     "steps": ("count", "Passos no dia (total da fonte preferida ou o total da Google)"),
-    "distance": ("m", "Distância no dia"),
-    "active_calories": ("kcal", "Calorias ativas no dia"),
-    "total_calories": ("kcal", "Calorias totais no dia"),
+    "distance": (
+        "m",
+        "Distância no dia, total da Google; pode ficar abaixo da do app do relógio ou do celular",
+    ),
+    "active_calories": (
+        "kcal",
+        "Calorias ativas no dia, total da Google com o que os apps gravaram; o Samsung Health não"
+        " grava as dele, então pode ficar bem abaixo do número do app",
+    ),
+    "total_calories": (
+        "kcal",
+        "Calorias totais no dia, estimativa da Google (metabolismo basal mais as ativas);"
+        " não é o total do app Samsung Health",
+    ),
     "heart_rate_avg": ("bpm", "Frequência cardíaca média do dia"),
     "heart_rate_min": ("bpm", "Frequência cardíaca mínima do dia"),
     "heart_rate_max": ("bpm", "Frequência cardíaca máxima do dia"),

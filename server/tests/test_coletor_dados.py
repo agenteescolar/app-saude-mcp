@@ -12,6 +12,7 @@ import sqlalchemy as sa
 from apoio import Relogio, conectar_google, contar, montar_coletor
 from app_saude_mcp.coletor import repositorio as repo
 from app_saude_mcp.coletor.normalizar import normalizar_ponto, tipo_por_id
+from app_saude_mcp.coletor.resumo import calcular_dia
 from app_saude_mcp.config import ConfigColeta
 from app_saude_mcp.db import esquema as e
 from fake_google import FakeGoogle, _intervalo, gerar
@@ -307,7 +308,7 @@ def _soma_crua(engine: sa.Engine, tipo: str, campo: str, sub: str, pacote: str, 
         )
 
 
-def test_fonte_preferida_vale_para_passos_e_distancia_quando_tem_dado(
+def test_fonte_preferida_vale_para_passos_quando_tem_dado(
     engine: sa.Engine, fake: FakeGoogle
 ) -> None:
     dia = date(2026, 12, 10)
@@ -336,13 +337,24 @@ def test_fonte_preferida_vale_para_passos_e_distancia_quando_tem_dado(
     assert m["total_calories"] == pytest.approx(fake.calorias[dia])
 
 
-def test_fonte_preferida_que_grava_distancia(engine: sa.Engine, fake: FakeGoogle) -> None:
+def test_fonte_preferida_nao_vale_para_distancia(engine: sa.Engine, fake: FakeGoogle) -> None:
+    # Mesmo quando o app grava distância, ela pode ser só a dos exercícios: vale a da Google.
     dia = date(2026, 12, 10)
     relogio = Relogio(AGORA)
     conectar_google(engine, relogio.agora)
     config = _config(fonte_preferida="com.exemplo.relogio")
     montar_coletor(engine, fake.transporte(), relogio, config=config).ciclo(max_janelas_carga=None)
-    m = _resumo(engine, dia)
     mm = _soma_crua(engine, "distance", "distance", "millimeters", "com.exemplo.relogio", dia)
-    assert m["distance"] == pytest.approx(mm / 1000)
-    assert m["steps"] == _soma_crua(engine, "steps", "steps", "count", "com.exemplo.relogio", dia)
+    assert mm > 0
+    # Um total da Google diferente do registro do app mostra de onde vem o número.
+    with engine.begin() as con:
+        con.execute(
+            e.daily_rollups.update()
+            .where(e.daily_rollups.c.data_type == "distance", e.daily_rollups.c.day == dia)
+            .values(payload={"distance": {"millimetersSum": str(mm + 5000)}})
+        )
+        m = calcular_dia(con, dia, config.fuso, fonte_preferida="com.exemplo.relogio")
+    assert m["distance"] == (round((mm + 5000) / 1000, 3), "m")
+    assert m["steps"][0] == _soma_crua(
+        engine, "steps", "steps", "count", "com.exemplo.relogio", dia
+    )

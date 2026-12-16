@@ -131,9 +131,11 @@ def test_config_por_instalacao() -> None:
             "COLETA_TIPOS": "steps, sleep",
             "COLETA_DATA_INICIAL": "2025-01-01",
             "FUSO": "Europe/Lisbon",
+            "FONTE_PREFERIDA": " com.sec.android.app.shealth ",
         }
     )
     assert c.tipos == ("steps", "sleep")
+    assert c.fonte_preferida == "com.sec.android.app.shealth"
     assert c.data_inicial == date(2025, 1, 1)
     assert c.fuso == "Europe/Lisbon"
     assert ConfigColeta.do_ambiente({}) == ConfigColeta()
@@ -318,3 +320,37 @@ def test_cli_conectar_importa_token_da_fase_0(
     saida = capsys.readouterr().out
     assert "vale só 6 dia(s)" in saida
     assert "refresh-sintetico-f0" not in saida
+
+
+def test_cli_recalcular_aplica_a_fonte_preferida(
+    engine: sa.Engine,
+    url_banco: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    agora = datetime(2026, 12, 16, 18, tzinfo=UTC)
+    conectar_google(engine, agora)
+    fake = FakeGoogle(*gerar(3, ate=date(2026, 12, 17)))
+    config = ConfigColeta(data_inicial=date(2026, 12, 12))
+    montar_coletor(engine, fake.transporte(), Relogio(agora), config=config).ciclo(
+        max_janelas_carga=None
+    )
+
+    def passos() -> float:
+        with engine.connect() as con:
+            valor = con.scalar(
+                sa.select(e.daily_summary.c.value).where(
+                    e.daily_summary.c.day == date(2026, 12, 15),
+                    e.daily_summary.c.metric == "steps",
+                )
+            )
+        assert valor is not None
+        return float(valor)
+
+    antes = passos()
+    monkeypatch.setenv("DATABASE_URL", url_banco)
+    monkeypatch.setenv("FONTE_PREFERIDA", "com.exemplo.celular")
+    assert cli.main(["recalcular", "--desde", "2026-12-14", "--ate", "2026-12-16"]) == 0
+    assert "Dias recalculados: 3." in capsys.readouterr().out
+    assert passos() < antes  # o celular só grava passos em parte do dia
+    assert cli.main(["recalcular", "--desde", "ontem"]) == 2

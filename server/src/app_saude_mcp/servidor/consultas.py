@@ -46,7 +46,7 @@ class ErroParametro(ValueError):
 
 #: Métricas de ``daily_summary``: unidade e descrição curta.
 METRICAS_DIARIAS: dict[str, tuple[str, str]] = {
-    "steps": ("count", "Passos no dia (total desduplicado pela Google, igual ao Samsung Health)"),
+    "steps": ("count", "Passos no dia (total da fonte preferida ou o total da Google)"),
     "distance": ("m", "Distância no dia"),
     "active_calories": ("kcal", "Calorias ativas no dia"),
     "total_calories": ("kcal", "Calorias totais no dia"),
@@ -578,7 +578,7 @@ def serie(con: sa.Connection, fuso: str, metrica: str, inicio: str, fim: str, bu
         nota = (
             "Dentro do dia, cada registro conta no intervalo em que começa, e quando duas fontes "
             "(celular e relógio) cobrem o mesmo intervalo vale a maior. O total do dia em "
-            "get_daily_summary vem desduplicado pela Google e é o número de referência."
+            "get_daily_summary é o número de referência."
         )
     d0 = t0.astimezone(zona).date()
     d1 = (t1 - timedelta(microseconds=1)).astimezone(zona).date()

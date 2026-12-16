@@ -283,6 +283,8 @@ As 8 ferramentas, todas só de leitura: `get_sync_status`, `list_metrics`,
 | `NOME_INSTALACAO` | Opcional. Nome que aparece no login e no conector (padrão "Saúde"). |
 | `FUSO` | Opcional. Padrão `America/Sao_Paulo`. |
 | `COLETA_AUTOMATICA` | Opcional. `0` desliga o coletor embutido. |
+| `COLETA_INTERVALO_MIN` | Opcional. Minutos entre coletas (padrão 30, mínimo 5). |
+| `FONTE_PREFERIDA` | Opcional. App cujos passos e distância valem como total do dia, como `com.sec.android.app.shealth` (Samsung Health). Sem ela, vale o total da API (ADR 0006). |
 
 ### Montar uma instalação
 

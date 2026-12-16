@@ -70,6 +70,9 @@ class ConfigColeta:
     reconciliar_a_cada_horas: int = 24
     #: Alerta quando nenhum tipo recebe dado novo por tanto tempo.
     horas_sem_dado_para_alertar: int = 24
+    #: App cujos passos e distância valem como total do dia quando ele tem dado naquele dia
+    #: (por exemplo ``com.sec.android.app.shealth``). Vazio: o ``dailyRollUp`` da API.
+    fonte_preferida: str | None = None
 
     @classmethod
     def do_ambiente(cls, env: Mapping[str, str] | None = None) -> ConfigColeta:
@@ -87,6 +90,7 @@ class ConfigColeta:
             tipos=tipos,
             tipos_rollup=rollup,
             data_inicial=data_inicial,
+            fonte_preferida=env.get("FONTE_PREFERIDA", "").strip() or None,
         )
 
 

@@ -181,7 +181,10 @@ class Coletor:
                 self._fechar_execucao(run_id, "falhou", res)
                 raise
             res.dias_recalculados = recalcular_pendentes(
-                self._engine, self.config.fuso, self._agora()
+                self._engine,
+                self.config.fuso,
+                self._agora(),
+                fonte_preferida=self.config.fonte_preferida,
             )[0]
             if res.status != "desconectado":
                 self._checar_dado_parado(res)

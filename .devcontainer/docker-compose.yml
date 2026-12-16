@@ -1,0 +1,28 @@
+# Ambiente do Codespace: o Python e um Postgres só deste codespace.
+# O banco fica num volume que some quando o codespace é apagado.
+services:
+  app:
+    image: mcr.microsoft.com/devcontainers/python:1-3.12-bookworm
+    command: sleep infinity
+    volumes:
+      - ../..:/workspaces:cached
+    environment:
+      DATABASE_URL: postgresql://saude:saude@db:5432/saude
+      # Banco separado que os testes apagam e recriam a cada execução.
+      TEST_DATABASE_URL: postgresql://saude:saude@db:5432/teste
+    depends_on:
+      - db
+
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: saude
+      POSTGRES_PASSWORD: saude
+      POSTGRES_DB: saude
+    volumes:
+      - pgdados:/var/lib/postgresql/data
+      - ./criar-banco-de-teste.sql:/docker-entrypoint-initdb.d/criar-banco-de-teste.sql:ro
+
+volumes:
+  pgdados:

@@ -3,8 +3,9 @@
 Servidor MCP, só de leitura, que leva os dados de saúde da pulseira (Samsung Health →
 Health Connect no Android) até o Claude.
 
-O projeto está na **fase 0**: medir qual caminho de dados serve antes de escrever o servidor.
-Há dois caminhos em teste:
+O projeto está na **fase 1**: o coletor que guarda os dados no Postgres (veja
+[Fase 1 no Codespace](#fase-1-no-codespace)). A fase 0 escolheu a rota A
+([ADR 0002](docs/adr/0002-rota-de-dados-da-v1.md)). Os dois caminhos testados na fase 0:
 
 - **Rota A, Google Health API.** O app Google Health lê o Health Connect e sobe os dados para
   a conta Google; o script lê pela API `health.googleapis.com/v4`.
@@ -31,7 +32,9 @@ server/             código Python (uv, ruff, mypy, pytest)
     health_connect_export.py  rota C: ZIP, esquema do SQLite e totais diários
     comparar.py               critério de aceite contra o Samsung Health
     cli.py                    comando `fase0`
-  tests/            testes com dados sintéticos
+  src/app_saude_mcp/coletor/  fase 1: coleta, carga inicial, reconciliação, resumo
+  src/app_saude_mcp/db/       tabelas e migrações (Alembic)
+  tests/            testes com dados sintéticos e um Google falso
 contracts/          openapi.yaml e exemplos (a partir da fase 1)
 docs/               ADRs e o modelo do CSV do Samsung Health
 .devcontainer/      ambiente do GitHub Codespaces
@@ -92,9 +95,10 @@ para trás de uma vez só. Se passar de 7 dias, é só fazer o login de novo.
 ### 5. No GitHub: segredos e Codespace
 
 1. Em [github.com/settings/codespaces](https://github.com/settings/codespaces), na parte
-   **Secrets**, crie dois segredos e dê acesso a este repositório:
+   **Secrets**, crie estes segredos e dê acesso a este repositório (o terceiro só na fase 1):
    - `GOOGLE_CLIENT_ID`: o ID do cliente do passo 3.
    - `GOOGLE_CLIENT_SECRET`: a chave secreta do passo 3.
+   - `GOOGLE_TOKEN_KEK`: a chave mestra da fase 1 (veja [Fase 1 no Codespace](#fase-1-no-codespace)).
 2. Na página do repositório, toque em **Code › Codespaces › Create codespace on main**.
    O ambiente instala Python 3.12 e o uv sozinho (leva alguns minutos na primeira vez).
 3. Abra o terminal (menu ☰ › **Terminal › New Terminal**) e entre na pasta do servidor:
@@ -184,6 +188,76 @@ Num repositório público, logs e artefatos das execuções ficam visíveis para
 os relatórios têm valores de saúde. Por isso a fase 0 roda no Codespace, que é privado seu.
 Se um dia o repositório virar privado, dá para criar um job manual com os mesmos comandos.
 
+## Fase 1 no Codespace
+
+O coletor lê a Google Health API e grava num Postgres. No Codespace, esse Postgres roda ao
+lado do Python e só existe dentro do seu codespace (some quando o codespace é apagado). Nada
+é publicado na internet nesta fase.
+
+### Uma vez só
+
+1. Abra o codespace e reconstrua o ambiente para ganhar o Postgres: menu ☰ › **View ›
+   Command Palette** › **Codespaces: Rebuild Container**. Leva alguns minutos.
+2. No terminal, gere a chave que cifra o token do Google:
+
+   ```
+   cd server
+   uv run coletor gerar-chave
+   ```
+
+   Copie a linha que aparece e crie o segredo `GOOGLE_TOKEN_KEK` com ela em
+   [github.com/settings/codespaces](https://github.com/settings/codespaces), com acesso a
+   este repositório. Pare e reabra o codespace para o segredo valer. Sem essa chave, o token
+   guardado no banco não abre; se perder, gere outra e rode o `conectar` de novo.
+3. Crie as tabelas e entre com a sua conta Google:
+
+   ```
+   uv run coletor migrar
+   uv run coletor conectar
+   ```
+
+   O `conectar` funciona como o `google-login` da fase 0: abra o endereço, entre com a conta
+   **dona dos dados**, marque todas as permissões e cole a URL de erro de volta. No fim ele
+   diz quantos dias o login vale. Em modo Teste são 7; veja o
+   [ADR 0003](docs/adr/0003-login-do-google-e-o-prazo-de-7-dias.md) para tirar esse prazo.
+
+### Carga inicial e coleta
+
+```
+uv run coletor carga-inicial
+uv run coletor ciclo
+uv run coletor status
+```
+
+`carga-inicial` busca o histórico de 7 em 7 dias, de hoje para trás, até 8 semanas seguidas
+sem dado (ou até `COLETA_DATA_INICIAL=AAAA-MM-DD`, se definido). `ciclo` busca o que chegou
+nas últimas 48 h e, uma vez por dia, relê os últimos 7 dias para corrigir e apagar o que
+mudou. `status` mostra o login, cada fluxo, os alertas abertos e uma assinatura das tabelas
+(contagem e hash), sem nenhum valor de saúde.
+
+### Conferir os critérios de aceite com a sua conta
+
+1. **Coletar 3 vezes não muda nada.** Rode `uv run coletor ciclo` três vezes seguidas e
+   `uv run coletor status` depois de cada uma. As linhas de "Assinatura das tabelas" devem
+   ficar iguais (a não ser que o celular tenha sincronizado dado novo no meio).
+2. **Matar no meio da carga inicial.** Antes da primeira carga, rode
+   `uv run coletor carga-inicial`. Enquanto ele roda, abra um segundo terminal e rode
+   `pkill -9 -f "coletor carga-inicial"`. Rode `uv run coletor carga-inicial` de novo até
+   terminar. `uv run coletor status` deve mostrar "carga completa" em todos os fluxos, sem
+   erro, e um `ciclo` depois disso não deve mudar a assinatura. (A comparação linha a linha
+   com uma carga sem interrupção roda no CI, com dados sintéticos.)
+3. **Login vencido.** Acontece sozinho no 7º dia em modo Teste, ou na hora se você tirar o
+   acesso do app em [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
+   O próximo `ciclo` termina com código 2, o log mostra o alerta `google_desconectado` com as
+   instruções, e os ciclos seguintes não chamam mais o Google até um novo `conectar`.
+
+### Outra pessoa da casa
+
+Cada pessoa tem a própria instalação: outro banco (`DATABASE_URL`), outra `GOOGLE_TOKEN_KEK`
+e o próprio `conectar` com a conta dela. O cliente do Google Cloud pode ser o mesmo; em modo
+Teste, a conta dela precisa estar na lista de usuários de teste. Nada no código aponta para
+uma conta.
+
 ## O que ainda não foi confirmado
 
 - Se a Google Health API e o app Google Health funcionam para contas do Brasil.
@@ -198,8 +272,10 @@ Se um dia o repositório virar privado, dá para criar um job manual com os mesm
 
 ## Hospedagem
 
-Ainda não escolhida e nada é publicado na fase 0. O candidato mais provável é o Railway,
-onde já existe uma conta; a escolha fica registrada num ADR quando a fase 1 começar.
+Ainda não escolhida, e nada é publicado na fase 1. O candidato mais provável é o Railway,
+onde já existe uma conta. O coletor só precisa de `DATABASE_URL` (o formato `postgres://` do
+Railway funciona), `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` e `GOOGLE_TOKEN_KEK`, e roda com
+`uv run coletor servico`.
 
 ## Desenvolvimento
 
@@ -210,6 +286,10 @@ uv run ruff check . && uv run ruff format --check .
 uv run mypy
 uv run pytest
 ```
+
+Os testes do banco precisam de um Postgres em `TEST_DATABASE_URL`, que é **apagado e
+recriado** a cada execução. No Codespace ele já vem configurado (banco `teste`, separado do
+`saude`). Sem a variável, esses testes são pulados localmente e falham no CI.
 
 O CI roda isso a cada push e pull request, além de `pip-audit` e `gitleaks`.
 

@@ -1,14 +1,22 @@
-"""Monta uma exportação sintética do Health Connect. Nenhum dado real."""
+"""Fixtures dos testes: exportação sintética do Health Connect (fase 0) e Postgres (fase 1).
+
+Nenhum dado real."""
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+import sqlalchemy as sa
+
+from app_saude_mcp import db
+from app_saude_mcp.config import url_do_banco
+from app_saude_mcp.db import esquema
 
 BRT = -3 * 3600  # America/Sao_Paulo, sem horário de verão
 
@@ -110,3 +118,44 @@ def exportacao(tmp_path: Path) -> Callable[..., Path]:
         return zip_path
 
     return fazer
+
+
+# --------------------------------------------------------------------------- Postgres (fase 1)
+
+
+@pytest.fixture(scope="session")
+def url_banco() -> str:
+    """Postgres de verdade (spec: nada de SQLite no lugar do Postgres).
+
+    No CI vem do contêiner de serviço; localmente, exporte TEST_DATABASE_URL. O banco
+    apontado é apagado e recriado: nunca aponte para um banco com dados reais.
+    """
+    bruto = os.environ.get("TEST_DATABASE_URL", "").strip()
+    if not bruto:
+        if os.environ.get("CI"):
+            pytest.fail("TEST_DATABASE_URL não definido no CI.")
+        pytest.skip("Defina TEST_DATABASE_URL para rodar os testes com Postgres.")
+    url = url_do_banco({"DATABASE_URL": bruto})
+    real = os.environ.get("DATABASE_URL", "").strip()
+    if real and url_do_banco({"DATABASE_URL": real}) == url:
+        pytest.fail(
+            "TEST_DATABASE_URL aponta para o mesmo banco de DATABASE_URL. Os testes apagam o banco."
+        )
+    engine = sa.create_engine(url)
+    with engine.begin() as con:
+        con.execute(sa.text("DROP SCHEMA public CASCADE"))
+        con.execute(sa.text("CREATE SCHEMA public"))
+    engine.dispose()
+    db.migrar(url)
+    return url
+
+
+@pytest.fixture
+def engine(url_banco: str) -> Iterator[sa.Engine]:
+    """Engine com todas as tabelas vazias."""
+    eng = sa.create_engine(url_banco)
+    nomes = ", ".join(t.name for t in esquema.metadata.sorted_tables)
+    with eng.begin() as con:
+        con.execute(sa.text(f"TRUNCATE {nomes} RESTART IDENTITY CASCADE"))
+    yield eng
+    eng.dispose()

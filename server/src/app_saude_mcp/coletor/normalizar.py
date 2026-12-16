@@ -195,24 +195,31 @@ def _zone_offset(dados: Mapping[str, Any]) -> int | None:
     return None
 
 
-def _chave(
-    tipo: TipoDado,
-    ponto: Mapping[str, Any],
-    inicio: datetime | None,
-    fim: datetime | None,
-    ref: datetime,
+def chave_composta(
+    tipo_id: str, inicio: datetime | None, ref: datetime, fonte: Mapping[str, Any] | None
 ) -> str:
-    """O ``name`` da API quando existe; senão, a chave composta (tipo, início, fim, fonte)."""
+    """Chave de um ponto sem ``name``: tipo, início e fonte.
+
+    O fim fica de fora de propósito. O celular grava um intervalo "em andamento" e vai
+    esticando o fim a cada sincronização; com o fim na chave, cada versão virava uma
+    linha nova (visto no aparelho real em 16/12/2026). Mesmo início e mesma fonte é o
+    mesmo ponto, e a versão mais longa vence (``normalizar_pontos``).
+    """
+    partes = [
+        tipo_id,
+        (inicio or ref).astimezone(UTC).isoformat(),
+        json.dumps(fonte or {}, sort_keys=True, separators=(",", ":")),
+    ]
+    return "k:" + hashlib.sha256("|".join(partes).encode()).hexdigest()[:40]
+
+
+def _chave(tipo: TipoDado, ponto: Mapping[str, Any], inicio: datetime | None, ref: datetime) -> str:
+    """O ``name`` da API quando existe; senão, :func:`chave_composta`."""
     nome = ponto.get("name")
     if isinstance(nome, str) and nome:
         return nome
-    partes = [
-        tipo.id,
-        (inicio or ref).isoformat(),
-        (fim or ref).isoformat(),
-        json.dumps(ponto.get("dataSource") or {}, sort_keys=True, separators=(",", ":")),
-    ]
-    return "k:" + hashlib.sha256("|".join(partes).encode()).hexdigest()[:40]
+    fonte = ponto.get("dataSource")
+    return chave_composta(tipo.id, inicio, ref, fonte if isinstance(fonte, dict) else None)
 
 
 def normalizar_ponto(tipo: TipoDado, ponto: Mapping[str, Any], fuso: str) -> Registro | None:
@@ -242,7 +249,7 @@ def normalizar_ponto(tipo: TipoDado, ponto: Mapping[str, Any], fuso: str) -> Reg
             vistos.add(e0)
             estagios.append((e0, e1, str(e.get("type") or "UNKNOWN")))
     return Registro(
-        provider_record_id=_chave(tipo, ponto, inicio, fim, ref),
+        provider_record_id=_chave(tipo, ponto, inicio, ref),
         record_type=tipo.id,
         start_time=inicio,
         end_time=fim,
@@ -257,10 +264,19 @@ def normalizar_ponto(tipo: TipoDado, ponto: Mapping[str, Any], fuso: str) -> Reg
     )
 
 
+def _mais_nova(r: Registro) -> tuple[datetime, datetime]:
+    piso = datetime.min.replace(tzinfo=UTC)
+    return (r.end_time or piso, r.last_modified or piso)
+
+
 def normalizar_pontos(
     tipo: TipoDado, pontos: Sequence[Mapping[str, Any]], fuso: str
 ) -> tuple[list[Registro], int]:
-    """Registros válidos (sem chave repetida; o último vence) e quantos foram descartados."""
+    """Registros válidos, sem chave repetida, e quantos foram descartados.
+
+    Com a mesma chave, vence a versão que termina mais tarde (um intervalo em andamento
+    só cresce); no empate, a modificada por último; no empate, a última da leitura.
+    """
     por_chave: dict[str, Registro] = {}
     descartados = 0
     for p in pontos:
@@ -268,7 +284,9 @@ def normalizar_pontos(
         if r is None:
             descartados += 1
             continue
-        por_chave[r.provider_record_id] = r
+        atual = por_chave.get(r.provider_record_id)
+        if atual is None or _mais_nova(r) >= _mais_nova(atual):
+            por_chave[r.provider_record_id] = r
     return list(por_chave.values()), descartados
 
 

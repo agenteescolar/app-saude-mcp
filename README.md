@@ -3,8 +3,9 @@
 Servidor MCP, só de leitura, que leva os dados de saúde da pulseira (Samsung Health →
 Health Connect no Android) até o Claude.
 
-O projeto está na **fase 1**: o coletor que guarda os dados no Postgres (veja
-[Fase 1 no Codespace](#fase-1-no-codespace)). A fase 0 escolheu a rota A
+O projeto está na **fase 2**: o servidor MCP com login por passkey, publicado no Railway
+(veja [Fase 2 no Railway](#fase-2-no-railway)). A fase 1 é o coletor que guarda os dados no
+Postgres ([Fase 1 no Codespace](#fase-1-no-codespace)). A fase 0 escolheu a rota A
 ([ADR 0002](docs/adr/0002-rota-de-dados-da-v1.md)). Os dois caminhos testados na fase 0:
 
 - **Rota A, Google Health API.** O app Google Health lê o Health Connect e sobe os dados para
@@ -34,6 +35,8 @@ server/             código Python (uv, ruff, mypy, pytest)
     cli.py                    comando `fase0`
   src/app_saude_mcp/coletor/  fase 1: coleta, carga inicial, reconciliação, resumo
   src/app_saude_mcp/db/       tabelas e migrações (Alembic)
+  src/app_saude_mcp/servidor/ fase 2: ferramentas MCP, OAuth, passkey e páginas
+  Dockerfile        imagem usada pelo Railway
   tests/            testes com dados sintéticos e um Google falso
 contracts/          openapi.yaml e exemplos (a partir da fase 1)
 docs/               ADRs e o modelo do CSV do Samsung Health
@@ -258,6 +261,61 @@ e o próprio `conectar` com a conta dela. O cliente do Google Cloud pode ser o m
 Teste, a conta dela precisa estar na lista de usuários de teste. Nada no código aponta para
 uma conta.
 
+## Fase 2 no Railway
+
+O servidor (`uv run servidor rodar`) junta tudo num serviço só: o MCP em `/mcp`, o login
+OAuth com passkey, a página de administração em `/admin` e o coletor a cada 30 minutos. As
+decisões estão no [ADR 0005](docs/adr/0005-servidor-mcp-e-login-da-fase-2.md).
+
+As 8 ferramentas, todas só de leitura: `get_sync_status`, `list_metrics`,
+`get_daily_summary`, `get_timeseries`, `get_sleep`, `get_workouts`, `compare_periods` e
+`get_records`.
+
+### Variáveis do serviço
+
+| Variável | O que é |
+| --- | --- |
+| `DATABASE_URL` | O Postgres da instalação (no Railway, referência ao banco). |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | O cliente OAuth do Google Cloud (fase 0). |
+| `GOOGLE_TOKEN_KEK` | Chave que cifra o token do Google (`uv run coletor gerar-chave`). |
+| `CODIGO_CADASTRO_PASSKEY` | Código para cadastrar a primeira passkey (`uv run servidor gerar-codigo`). |
+| `URL_PUBLICA` | Opcional. Sem ela, vale o domínio público do Railway. |
+| `NOME_INSTALACAO` | Opcional. Nome que aparece no login e no conector (padrão "Saúde"). |
+| `FUSO` | Opcional. Padrão `America/Sao_Paulo`. |
+| `COLETA_AUTOMATICA` | Opcional. `0` desliga o coletor embutido. |
+
+### Montar uma instalação
+
+1. No Railway, um projeto com um Postgres e um serviço deste repositório, com a pasta
+   `server` como raiz. O serviço usa o `Dockerfile` e a checagem de saúde em `/readyz`.
+2. As variáveis da tabela acima e um domínio público para o serviço.
+3. No Google Cloud, em **Clientes › seu cliente › URIs de redirecionamento autorizados**,
+   nada muda: o login do Google continua colando a URL de volta, como na fase 1.
+4. Abra `https://SEU-DOMINIO/admin`, digite o código e cadastre a passkey (celular ou
+   computador). Depois disso, o código não serve mais para nada.
+5. Ainda em `/admin`, toque em **Conectar ou reconectar o Google**, entre com a conta dona dos dados e
+   cole a URL de volta. A coleta começa no ciclo seguinte.
+6. No Claude: **Configurações › Conectores › Adicionar conector personalizado**, com a URL
+   `https://SEU-DOMINIO/mcp`. O Claude abre a página de login; entre com a passkey.
+7. No ChatGPT (modo desenvolvedor ligado): **Configurações › Apps e conectores › Criar**,
+   com a mesma URL e autenticação OAuth.
+
+### Outra pessoa da casa
+
+Outra instalação inteira: outro serviço, outro Postgres, outra `GOOGLE_TOKEN_KEK`, outro
+código e outra passkey, com a conta Google dela. O cliente do Google Cloud pode ser o mesmo.
+A passkey fica presa ao domínio, então cada instalação tem o seu.
+
+### Conferir os critérios de aceite
+
+1. **Inspector:** `npx @modelcontextprotocol/inspector`, transporte Streamable HTTP, URL
+   `https://SEU-DOMINIO/mcp`, **Connect**. Depois do login, **Tools › List Tools** mostra as
+   8, e cada uma responde sem erro de esquema.
+2. **Claude:** pergunte "quantos passos fiz ontem" e compare com o Samsung Health. Uma hora
+   depois, pergunte de novo: o Claude renova o token sem pedir login.
+3. **Tokens recusados:** os testes `test_tokens_recusados` cobrem audiência errada, vencido e
+   sem escopo; o `/admin` mostra cada leitura feita pelo MCP.
+
 ## O que ainda não foi confirmado
 
 - Se a Google Health API e o app Google Health funcionam para contas do Brasil.
@@ -272,9 +330,7 @@ uma conta.
 
 ## Hospedagem
 
-Ainda não escolhida, e nada é publicado na fase 1. O candidato mais provável é o Railway,
-onde já existe uma conta. O coletor só precisa de `DATABASE_URL` (o formato `postgres://` do
-Railway funciona), `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` e `GOOGLE_TOKEN_KEK`, e roda com
+Railway, desde a fase 2 (veja acima). O coletor sozinho, sem o MCP, ainda roda com
 `uv run coletor servico`.
 
 ## Desenvolvimento

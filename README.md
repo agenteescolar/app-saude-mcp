@@ -189,6 +189,11 @@ Se um dia o repositório virar privado, dá para criar um job manual com os mesm
   código-fonte do Android (módulo HealthFitness, versão de outubro de 2026); a versão do seu
   aparelho pode ser outra, e o `hc-esquema` existe para conferir isso.
 
+## Hospedagem
+
+Ainda não escolhida e nada é publicado na fase 0. O candidato mais provável é o Railway,
+onde já existe uma conta; a escolha fica registrada num ADR quando a fase 1 começar.
+
 ## Desenvolvimento
 
 ```

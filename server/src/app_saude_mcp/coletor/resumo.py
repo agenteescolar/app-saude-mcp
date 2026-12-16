@@ -5,8 +5,8 @@ falhar, os dias continuam marcados e o próximo ciclo tenta de novo). Um valor i
 que já está gravado não reescreve a linha.
 
 Totais de passos, distância e calorias vêm do ``dailyRollUp`` da API, que junta as
-fontes (ADR 0002). Com uma fonte preferida configurada (ADR 0006), passos e distância do
-dia vêm só dos registros dela, quando ela tem algum naquele dia. Sono conta no dia em que
+fontes (ADR 0002). Com uma fonte preferida configurada (ADR 0006), os passos do dia vêm
+só dos registros dela, quando ela tem algum naquele dia. Sono conta no dia em que
 termina.
 """
 
@@ -34,11 +34,10 @@ _ROLLUPS = (
     ("total-calories", "totalCalories", "kcalSum", "total_calories", 1.0, "kcal"),
 )
 
-#: Métricas que podem vir da fonte preferida: (métrica, tipo, campo, subcampo, fator, unidade)
-_DA_FONTE = (
-    ("steps", "steps", "steps", "count", 1.0, "count"),
-    ("distance", "distance", "distance", "millimeters", 0.001, "m"),
-)
+#: Métricas que podem vir da fonte preferida: (métrica, tipo, campo, subcampo, fator, unidade).
+#: Só passos: o Samsung Health grava no Health Connect a distância dos exercícios, não a do
+#: dia, e nenhuma caloria ativa (ADR 0006).
+_DA_FONTE = (("steps", "steps", "steps", "count", 1.0, "count"),)
 
 
 def _numero(valor: object) -> float | None:

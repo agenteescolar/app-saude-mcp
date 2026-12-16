@@ -158,3 +158,108 @@ collection_runs = sa.Table(
 
 #: Tabelas de dados de saúde (o critério de idempotência olha só para estas).
 TABELAS_DE_DADOS = (records, heart_rate_samples, sleep_stages, daily_rollups, daily_summary)
+
+# --------------------------------------------------------------------------- Fase 2: OAuth e MCP
+# Nenhum token ou código fica em texto: só o SHA-256 (``*_hash``). O que vazar do banco não
+# serve para entrar.
+
+oauth_clients = sa.Table(
+    "oauth_clients",
+    metadata,
+    sa.Column("client_id", sa.Text, primary_key=True),
+    sa.Column("kind", sa.Text, nullable=False),
+    sa.Column("info", pg.JSONB, nullable=False),
+    sa.Column("created_at", TZ, nullable=False, server_default=_agora),
+    sa.Column("updated_at", TZ, nullable=False, server_default=_agora),
+    sa.CheckConstraint("kind IN ('dcr', 'cimd')", name="oauth_clients_kind_valido"),
+)
+
+oauth_auth_requests = sa.Table(
+    "oauth_auth_requests",
+    metadata,
+    sa.Column("id_hash", sa.Text, primary_key=True),
+    sa.Column("client_id", sa.Text, nullable=False),
+    sa.Column("params", pg.JSONB, nullable=False),
+    sa.Column("created_at", TZ, nullable=False, server_default=_agora),
+    sa.Column("expires_at", TZ, nullable=False),
+    sa.Column("used_at", TZ),
+)
+
+oauth_codes = sa.Table(
+    "oauth_codes",
+    metadata,
+    sa.Column("code_hash", sa.Text, primary_key=True),
+    sa.Column("client_id", sa.Text, nullable=False),
+    sa.Column("data", pg.JSONB, nullable=False),
+    sa.Column("expires_at", TZ, nullable=False),
+    sa.Column("used_at", TZ),
+)
+
+oauth_tokens = sa.Table(
+    "oauth_tokens",
+    metadata,
+    sa.Column("token_hash", sa.Text, primary_key=True),
+    sa.Column("kind", sa.Text, nullable=False),
+    sa.Column("client_id", sa.Text, nullable=False),
+    sa.Column("family", sa.Text, nullable=False),
+    sa.Column("scopes", sa.Text, nullable=False),
+    sa.Column("resource", sa.Text, nullable=False),
+    sa.Column("created_at", TZ, nullable=False, server_default=_agora),
+    sa.Column("expires_at", TZ, nullable=False),
+    sa.Column("revoked_at", TZ),
+    sa.CheckConstraint("kind IN ('access', 'refresh')", name="oauth_tokens_kind_valido"),
+    sa.Index("oauth_tokens_familia", "family"),
+)
+
+passkeys = sa.Table(
+    "passkeys",
+    metadata,
+    sa.Column("credential_id", sa.LargeBinary, primary_key=True),
+    sa.Column("user_handle", sa.LargeBinary, nullable=False),
+    sa.Column("public_key", sa.LargeBinary, nullable=False),
+    sa.Column("sign_count", sa.BigInteger, nullable=False, server_default="0"),
+    sa.Column("transports", sa.Text, nullable=False, server_default=""),
+    sa.Column("name", sa.Text, nullable=False),
+    sa.Column("created_at", TZ, nullable=False, server_default=_agora),
+    sa.Column("last_used_at", TZ),
+)
+
+webauthn_challenges = sa.Table(
+    "webauthn_challenges",
+    metadata,
+    sa.Column("id_hash", sa.Text, primary_key=True),
+    sa.Column("purpose", sa.Text, nullable=False),
+    sa.Column("challenge", sa.LargeBinary, nullable=False),
+    sa.Column("ref", sa.Text),
+    sa.Column("expires_at", TZ, nullable=False),
+)
+
+admin_sessions = sa.Table(
+    "admin_sessions",
+    metadata,
+    sa.Column("token_hash", sa.Text, primary_key=True),
+    sa.Column("created_at", TZ, nullable=False, server_default=_agora),
+    sa.Column("expires_at", TZ, nullable=False),
+)
+
+google_login_requests = sa.Table(
+    "google_login_requests",
+    metadata,
+    sa.Column("state_hash", sa.Text, primary_key=True),
+    sa.Column("code_verifier", sa.Text, nullable=False),
+    sa.Column("expires_at", TZ, nullable=False),
+)
+
+audit_log = sa.Table(
+    "audit_log",
+    metadata,
+    sa.Column("id", sa.BigInteger, sa.Identity(), primary_key=True),
+    sa.Column("at", TZ, nullable=False, server_default=_agora),
+    sa.Column("client_id", sa.Text),
+    sa.Column("tool", sa.Text, nullable=False),
+    sa.Column("params", pg.JSONB, nullable=False),
+    sa.Column("rows", sa.Integer, nullable=False),
+    sa.Column("status", sa.Text, nullable=False),
+    sa.Column("duration_ms", sa.Integer, nullable=False),
+    sa.Index("audit_log_quando", "at"),
+)

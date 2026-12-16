@@ -76,7 +76,8 @@ def test_migracao_0002_refaz_a_chave_e_junta_as_versoes_do_mesmo_ponto(url_banco
     passos = [linha(velha("steps", t0, f), "steps", f, i == 0) for i, f in enumerate(fins)]
     fc = linha(velha("heart-rate", t0, t0), "heart-rate", None, False)
     sono = linha("nome-da-api", "sleep", fins[0], False)
-    nomes = ", ".join(t.name for t in e.metadata.sorted_tables)
+    existentes = set(sa.inspect(eng).get_table_names())
+    nomes = ", ".join(t.name for t in e.metadata.sorted_tables if t.name in existentes)
     try:
         with eng.begin() as con:
             con.execute(sa.text(f"TRUNCATE {nomes} CASCADE"))

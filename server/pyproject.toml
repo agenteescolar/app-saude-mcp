@@ -8,13 +8,17 @@ dependencies = [
     "alembic>=1.13",
     "cryptography>=43",
     "httpx>=0.27",
+    "mcp>=2.3",
     "psycopg[binary]>=3.2",
     "sqlalchemy>=2.0",
+    "uvicorn>=0.32",
+    "webauthn>=3.0",
 ]
 
 [project.scripts]
 fase0 = "app_saude_mcp.fase0.cli:main"
 coletor = "app_saude_mcp.coletor.cli:main"
+servidor = "app_saude_mcp.servidor.cli:main"
 
 [dependency-groups]
 dev = [

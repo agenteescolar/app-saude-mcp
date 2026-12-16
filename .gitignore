@@ -1,0 +1,36 @@
+# Dados de saúde, exportações e relatórios: NUNCA vão para o git (repositório público).
+dados/
+**/dados/
+*.zip
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.csv
+!docs/samsung-modelo.csv
+
+# Segredos e tokens
+.env
+.env.*
+*token*.json
+client_secret*.json
+credentials*.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# Editores e sistema
+.idea/
+.vscode/*
+!.vscode/extensions.json
+.DS_Store

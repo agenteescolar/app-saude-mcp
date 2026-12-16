@@ -81,6 +81,28 @@ def cmd_google_relatorio(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_google_campos(args: argparse.Namespace) -> int:
+    """Mostra só os nomes dos campos de um ponto, para depurar o formato sem expor valores."""
+    tipos = {t.id: t for t in google_health.CATALOGO if t.forma != "so_rollup"}
+    tipo = tipos.get(args.tipo)
+    if tipo is None:
+        print(f"Tipo desconhecido. Use um destes: {', '.join(tipos)}.", file=sys.stderr)
+        return 1
+    inicio, fim = _janela(args)
+    cliente = google_health.ClienteOAuth.do_ambiente()
+    refresh = google_health.carregar_refresh_token(args.arquivo_token)
+    with httpx.Client(timeout=60) as http:
+        api = google_health.ClienteGoogleHealth(http, cliente, refresh)
+        ponto = next(iter(api.listar(tipo, google_health.montar_filtro(tipo, inicio, fim))), None)
+    if ponto is None:
+        print(f"Nenhum ponto de {tipo.id} entre {inicio} e {fim}. Aumente --dias.")
+        return 1
+    print(f"Campos do primeiro ponto de {tipo.id} (só nomes e tipos, sem valores):")
+    for linha in google_health.estrutura(ponto):
+        print(f"  {linha}")
+    return 0
+
+
 def cmd_hc_esquema(args: argparse.Namespace) -> int:
     with health_connect_export.abrir_exportacao(args.zip) as conexao:
         esquema = health_connect_export.inspecionar(conexao)
@@ -155,6 +177,15 @@ def _parser() -> argparse.ArgumentParser:
     )
     janela(sp)
     sp.set_defaults(func=cmd_google_relatorio)
+
+    sp = sub.add_parser(
+        "google-campos",
+        parents=[token],
+        help="mostra só os nomes dos campos de um ponto (sem valores), para depurar",
+    )
+    sp.add_argument("--tipo", default="sleep", help="id do tipo (padrão: sleep)")
+    janela(sp)
+    sp.set_defaults(func=cmd_google_campos)
 
     sp = sub.add_parser(
         "hc-esquema", help="rota C: lista tabelas e colunas do ZIP, sem ler valores"

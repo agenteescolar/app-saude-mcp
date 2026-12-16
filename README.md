@@ -124,6 +124,13 @@ terminal e cole. Depois:
 uv run fase0 google-relatorio --dias 14
 ```
 
+Se um tipo chegar mas o total diário sair vazio, este comando mostra só os nomes dos campos
+de um ponto, sem nenhum valor, para depurar o formato:
+
+```
+uv run fase0 google-campos --tipo sleep --dias 3
+```
+
 **Rota C (exportação do Health Connect)**
 
 1. No explorador de arquivos do Codespace, toque e segure a pasta `dados` e escolha

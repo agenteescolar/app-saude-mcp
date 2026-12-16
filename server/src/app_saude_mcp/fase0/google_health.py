@@ -24,8 +24,11 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import parse_qs, urlencode, urlparse
+from zoneinfo import ZoneInfo
 
 import httpx
+
+from . import FUSO_PADRAO
 
 API_BASE = "https://health.googleapis.com/v4"
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -539,16 +542,156 @@ def _linha_de_pontos(tipo: TipoDado, pontos: list[dict[str, Any]], agora: dateti
     return linha
 
 
-def sono_por_dia(pontos: Sequence[Mapping[str, Any]]) -> dict[str, int]:
-    """Minutos dormindo por dia civil de término (regra da spec: o sono conta no dia em que termina)."""
+#: Estágios que contam como tempo dormindo (os mesmos que a API soma em minutesAsleep).
+ESTAGIOS_DORMINDO = frozenset({"LIGHT", "DEEP", "REM", "ASLEEP"})
+
+#: De onde saíram os minutos de uma noite, na ordem em que são tentados.
+OrigemSono = Literal["resumo", "resumo por estágio", "estágios", "intervalo"]
+
+
+def _offset(valor: object) -> timedelta | None:
+    """Duração no formato JSON do protobuf (``"-10800s"``)."""
+    if not isinstance(valor, str) or not valor.endswith("s"):
+        return None
+    try:
+        return timedelta(seconds=float(valor[:-1]))
+    except ValueError:
+        return None
+
+
+def _int(valor: object) -> int | None:
+    """int64 chega como string no JSON; aceita também número."""
+    if isinstance(valor, bool):
+        return None
+    if isinstance(valor, int | float):
+        return int(valor)
+    if isinstance(valor, str) and valor.strip().lstrip("-").isdigit():
+        return int(valor)
+    return None
+
+
+def dia_do_fim(intervalo: Mapping[str, Any], fuso: str = FUSO_PADRAO) -> date | None:
+    """Dia civil em que um SessionTimeInterval termina.
+
+    Ordem: ``civilEndTime.date`` (só leitura, pode faltar), depois ``endTime`` com
+    ``endUtcOffset``, depois ``endTime`` convertido para o fuso padrão.
+    """
+    civil = _data((intervalo.get("civilEndTime") or {}).get("date"))
+    if civil is not None:
+        return civil
+    fim = _ts(intervalo.get("endTime"))
+    if fim is None:
+        return None
+    offset = _offset(intervalo.get("endUtcOffset"))
+    if offset is not None:
+        return (fim + offset).date()
+    return fim.astimezone(ZoneInfo(fuso)).date()
+
+
+def minutos_dormindo(sono: Mapping[str, Any]) -> tuple[int, OrigemSono] | None:
+    """Minutos dormindo de uma noite e de onde saíram.
+
+    ``summary`` é só leitura e a API pode não mandar (por exemplo, sono vindo do Health
+    Connect que ainda não foi processado). Por isso: ``summary.minutesAsleep``, depois a
+    soma dos estágios dormindo em ``summary.stagesSummary``, depois a soma da duração dos
+    estágios dormindo em ``stages``, e por fim a duração do intervalo quando não há estágios.
+    """
+    resumo = sono.get("summary") or {}
+    minutos = _int(resumo.get("minutesAsleep"))
+    if minutos is not None:
+        return minutos, "resumo"
+    por_estagio = [
+        e for e in resumo.get("stagesSummary") or [] if isinstance(e, dict) and e.get("type")
+    ]
+    if por_estagio:
+        soma = sum(
+            _int(e.get("minutes")) or 0 for e in por_estagio if e["type"] in ESTAGIOS_DORMINDO
+        )
+        return soma, "resumo por estágio"
+    estagios = [e for e in sono.get("stages") or [] if isinstance(e, dict)]
+    duracoes: list[float] = []
+    for e in estagios:
+        inicio, fim = _ts(e.get("startTime")), _ts(e.get("endTime"))
+        if inicio is None or fim is None or not e.get("type"):
+            duracoes = []
+            break
+        if e["type"] in ESTAGIOS_DORMINDO:
+            duracoes.append((fim - inicio).total_seconds())
+        else:
+            duracoes.append(0.0)
+    if duracoes:
+        return round(sum(duracoes) / 60), "estágios"
+    intervalo = sono.get("interval") or {}
+    inicio, fim = _ts(intervalo.get("startTime")), _ts(intervalo.get("endTime"))
+    if inicio is not None and fim is not None and not estagios:
+        return round((fim - inicio).total_seconds() / 60), "intervalo"
+    return None
+
+
+def contar_sono(
+    pontos: Sequence[Mapping[str, Any]], fuso: str = FUSO_PADRAO
+) -> tuple[dict[str, int], Counter[str]]:
+    """Minutos dormindo por dia civil de término e quantas noites saíram de cada origem.
+
+    Regra da spec: o sono conta no dia em que termina. Noites sem dia ou sem minutos
+    entram no contador como ``"sem dados"``.
+    """
     total: dict[str, int] = defaultdict(int)
+    origens: Counter[str] = Counter()
     for p in pontos:
         sono = p.get("sleep") or {}
-        fim = _data(((sono.get("interval") or {}).get("civilEndTime") or {}).get("date"))
-        minutos = (sono.get("summary") or {}).get("minutesAsleep")
-        if fim is not None and minutos is not None:
-            total[fim.isoformat()] += int(minutos)
-    return dict(sorted(total.items()))
+        fim = dia_do_fim(sono.get("interval") or {}, fuso)
+        minutos = minutos_dormindo(sono)
+        if fim is None or minutos is None:
+            origens["sem dados"] += 1
+            continue
+        total[fim.isoformat()] += minutos[0]
+        origens[minutos[1]] += 1
+    return dict(sorted(total.items())), origens
+
+
+def sono_por_dia(pontos: Sequence[Mapping[str, Any]], fuso: str = FUSO_PADRAO) -> dict[str, int]:
+    """Minutos dormindo por dia civil de término (regra da spec: o sono conta no dia em que termina)."""
+    return contar_sono(pontos, fuso)[0]
+
+
+def aviso_sono(origens: Mapping[str, int]) -> str | None:
+    """Aviso para o relatório quando alguma noite não veio com ``summary.minutesAsleep``."""
+    outras = {k: v for k, v in origens.items() if k != "resumo" and v}
+    if not outras:
+        return None
+    partes = ", ".join(
+        f"{v} por {k}" if k != "sem dados" else f"{v} sem dados" for k, v in outras.items()
+    )
+    return (
+        f"Sono: {sum(outras.values())} noite(s) sem summary.minutesAsleep ({partes}). "
+        "Os minutos dessas noites são calculados aqui e podem diferir do Samsung Health."
+    )
+
+
+def estrutura(valor: object, prefixo: str = "") -> list[str]:
+    """Só os nomes dos campos e o tipo de cada folha, sem nenhum valor.
+
+    Listas viram ``campo[]`` com a união dos campos dos itens, sem dizer quantos são.
+    """
+    if isinstance(valor, dict):
+        if not valor:
+            return [f"{prefixo}: objeto vazio"]
+        linhas: list[str] = []
+        for chave in sorted(valor):
+            linhas += estrutura(valor[chave], f"{prefixo}.{chave}" if prefixo else str(chave))
+        return linhas
+    if isinstance(valor, list):
+        itens = [v for v in valor if isinstance(v, dict)]
+        if not itens:
+            return [f"{prefixo}[]: lista" + (" vazia" if not valor else "")]
+        unidos: dict[str, Any] = {}
+        for item in itens:
+            for chave, v in item.items():
+                unidos.setdefault(chave, v)
+        return estrutura(unidos, f"{prefixo}[]")
+    nome = {bool: "bool", int: "número", float: "número", str: "texto"}.get(type(valor), "nulo")
+    return [f"{prefixo}: {nome}"]
 
 
 def passos_por_dia(rollups: Sequence[Mapping[str, Any]]) -> dict[str, int]:
@@ -597,7 +740,9 @@ def gerar_relatorio(
             pontos = list(api.listar(tipo, montar_filtro(tipo, inicio, fim)))
             linhas.append(_linha_de_pontos(tipo, pontos, agora))
             if tipo.id == "sleep":
-                sono = sono_por_dia(pontos)
+                sono, origens = contar_sono(pontos)
+                if aviso := aviso_sono(origens):
+                    avisos.append(aviso)
             if tipo.id == "steps":
                 passos = passos_por_dia(api.rollup_diario(tipo, inicio, fim))
         except LoginNecessario:
@@ -627,7 +772,8 @@ def relatorio_markdown(rel: RelatorioRotaA) -> str:
         f"Conta ligada ao Google Health: {'sim' if rel.conta_ligada else 'não confirmado'}.",
         "",
     ]
-    linhas += [f"> {a}" for a in rel.avisos]
+    for a in rel.avisos:
+        linhas += [f"> {a}", ""]
     linhas += [
         "| Tipo | Chega? | Pontos | Granularidade | Fonte (plataforma/app/aparelho) | Último dado (UTC) | Atraso | Erro |",
         "|---|---|---|---|---|---|---|---|",

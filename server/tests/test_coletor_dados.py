@@ -290,3 +290,59 @@ def test_mesmo_inicio_e_fonte_na_mesma_leitura_fica_a_versao_mais_longa(
         )
     assert len(fins) == len({f for f in fins})  # outras fontes podem começar junto
     assert t1 in fins and datetime.fromisoformat(intervalo["endTime"]) not in fins
+
+
+def _soma_crua(engine: sa.Engine, tipo: str, campo: str, sub: str, pacote: str, dia: date) -> float:
+    with engine.connect() as con:
+        return sum(
+            float(p[campo][sub])
+            for p, origem in con.execute(
+                sa.select(e.records.c.payload, e.records.c.data_origin).where(
+                    e.records.c.record_type == tipo
+                )
+            )
+            if origem.split("/")[1] == pacote
+            and p[campo]["interval"]["civilStartTime"]["date"]
+            == {"year": dia.year, "month": dia.month, "day": dia.day}
+        )
+
+
+def test_fonte_preferida_vale_para_passos_e_distancia_quando_tem_dado(
+    engine: sa.Engine, fake: FakeGoogle
+) -> None:
+    dia = date(2026, 12, 10)
+    relogio = Relogio(AGORA)
+    conectar_google(engine, relogio.agora)
+    config = _config(fonte_preferida="com.exemplo.celular")
+    res = montar_coletor(engine, fake.transporte(), relogio, config=config).ciclo(
+        max_janelas_carga=None
+    )
+    assert res.status == "ok", res.erros
+    m = _resumo(engine, dia)
+    # O celular grava passos (em parte do dia) e nenhuma distância.
+    passos = _soma_crua(engine, "steps", "steps", "count", "com.exemplo.celular", dia)
+    assert passos > 0 and m["steps"] == passos
+    rollup = fake._rollup(
+        "distance",
+        {
+            "range": {
+                "start": {"date": {"year": 2026, "month": 12, "day": 10}},
+                "end": {"date": {"year": 2026, "month": 12, "day": 11}},
+            }
+        },
+    )
+    mm = float(rollup["rollupDataPoints"][0]["distance"]["millimetersSum"])
+    assert m["distance"] == pytest.approx(mm / 1000)
+    assert m["total_calories"] == pytest.approx(fake.calorias[dia])
+
+
+def test_fonte_preferida_que_grava_distancia(engine: sa.Engine, fake: FakeGoogle) -> None:
+    dia = date(2026, 12, 10)
+    relogio = Relogio(AGORA)
+    conectar_google(engine, relogio.agora)
+    config = _config(fonte_preferida="com.exemplo.relogio")
+    montar_coletor(engine, fake.transporte(), relogio, config=config).ciclo(max_janelas_carga=None)
+    m = _resumo(engine, dia)
+    mm = _soma_crua(engine, "distance", "distance", "millimeters", "com.exemplo.relogio", dia)
+    assert m["distance"] == pytest.approx(mm / 1000)
+    assert m["steps"] == _soma_crua(engine, "steps", "steps", "count", "com.exemplo.relogio", dia)

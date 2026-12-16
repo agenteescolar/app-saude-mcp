@@ -4,8 +4,10 @@ Recalculado só para os dias em ``dirty_days``, numa transação separada da col
 falhar, os dias continuam marcados e o próximo ciclo tenta de novo). Um valor igual ao
 que já está gravado não reescreve a linha.
 
-Totais de passos, distância e calorias vêm do ``dailyRollUp`` da API, que já desduplica
-as fontes (ADR 0002). Sono conta no dia em que termina.
+Totais de passos, distância e calorias vêm do ``dailyRollUp`` da API, que junta as
+fontes (ADR 0002). Com uma fonte preferida configurada (ADR 0006), passos e distância do
+dia vêm só dos registros dela, quando ela tem algum naquele dia. Sono conta no dia em que
+termina.
 """
 
 from __future__ import annotations
@@ -30,6 +32,12 @@ _ROLLUPS = (
     ("distance", "distance", "millimetersSum", "distance", 0.001, "m"),
     ("active-energy-burned", "activeEnergyBurned", "kcalSum", "active_calories", 1.0, "kcal"),
     ("total-calories", "totalCalories", "kcalSum", "total_calories", 1.0, "kcal"),
+)
+
+#: Métricas que podem vir da fonte preferida: (métrica, tipo, campo, subcampo, fator, unidade)
+_DA_FONTE = (
+    ("steps", "steps", "steps", "count", 1.0, "count"),
+    ("distance", "distance", "distance", "millimeters", 0.001, "m"),
 )
 
 
@@ -71,7 +79,32 @@ def _duracao_exercicio(dados: Mapping[str, Any]) -> float | None:
     return (t1 - t0).total_seconds() / 60
 
 
-def calcular_dia(con: sa.Connection, dia: date, fuso: str) -> Metricas:
+def _origem_e(fonte: str) -> sa.ColumnElement[bool]:
+    """A origem gravada é ``PLATAFORMA/pacote[/aparelho]``; casa o pacote inteiro."""
+    return sa.func.split_part(e.records.c.data_origin, "/", 2) == fonte
+
+
+def _total_da_fonte(
+    con: sa.Connection, tipo: str, campo: str, sub: str, fonte: str, inicio: datetime, fim: datetime
+) -> float | None:
+    """Soma do dia só da fonte; registros com o mesmo início contam uma vez (o maior)."""
+    r = e.records.c
+    valor = sa.cast(r.payload[campo][sub].astext, sa.Float)
+    por_inicio = (
+        sa.select(sa.func.max(valor).label("v"))
+        .where(_ativos(tipo), _origem_e(fonte), r.start_time >= inicio, r.start_time < fim)
+        .group_by(r.start_time)
+        .subquery()
+    )
+    total = con.execute(
+        sa.select(sa.func.sum(por_inicio.c.v), sa.func.count()).select_from(por_inicio)
+    ).one()
+    return float(total[0] or 0) if total[1] else None
+
+
+def calcular_dia(
+    con: sa.Connection, dia: date, fuso: str, fonte_preferida: str | None = None
+) -> Metricas:
     """Todas as métricas de um dia local, a partir do que está no banco agora."""
     m: Metricas = {}
     inicio, fim = _limites(dia, fuso)
@@ -88,6 +121,11 @@ def calcular_dia(con: sa.Connection, dia: date, fuso: str) -> Metricas:
         valor = _numero(((rollups.get(tipo) or {}).get(campo) or {}).get(soma))
         if valor is not None:
             m[metrica] = (round(valor * fator, 3), unidade)
+    if fonte_preferida:
+        for metrica, tipo, campo, sub, fator, unidade in _DA_FONTE:
+            total = _total_da_fonte(con, tipo, campo, sub, fonte_preferida, inicio, fim)
+            if total is not None:
+                m[metrica] = (round(total * fator, 3), unidade)
 
     fc = con.execute(
         sa.select(
@@ -192,7 +230,11 @@ def gravar_dia(con: sa.Connection, dia: date, metricas: Metricas, agora: datetim
 
 
 def recalcular_pendentes(
-    engine: sa.Engine, fuso: str, agora: datetime, lote: int = 200
+    engine: sa.Engine,
+    fuso: str,
+    agora: datetime,
+    lote: int = 200,
+    fonte_preferida: str | None = None,
 ) -> tuple[int, int]:
     """Recalcula os dias de ``dirty_days``. Devolve (dias, linhas que mudaram)."""
     dias_total, linhas_total = 0, 0
@@ -209,6 +251,8 @@ def recalcular_pendentes(
             if not dias:
                 return dias_total, linhas_total
             for dia in dias:
-                linhas_total += gravar_dia(con, dia, calcular_dia(con, dia, fuso), agora)
+                linhas_total += gravar_dia(
+                    con, dia, calcular_dia(con, dia, fuso, fonte_preferida), agora
+                )
             con.execute(sa.delete(e.dirty_days).where(e.dirty_days.c.day.in_(dias)))
             dias_total += len(dias)

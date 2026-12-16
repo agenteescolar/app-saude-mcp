@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+import hashlib
+import json
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -10,12 +12,14 @@ import sqlalchemy as sa
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 
-from apoio import KEK_TESTE, Relogio, conectar_google, montar_coletor
+from apoio import KEK_TESTE, Relogio, conectar_google, contar, montar_coletor
 from app_saude_mcp import cripto, db
 from app_saude_mcp.coletor import cli
 from app_saude_mcp.coletor import repositorio as repo
 from app_saude_mcp.coletor.normalizar import (
+    PROVIDER,
     Janela,
+    chave_composta,
     faixa_ref,
     filtro,
     normalizar_ponto,
@@ -41,6 +45,70 @@ def test_migracoes_vao_e_voltam_e_batem_com_o_esquema(url_banco: str) -> None:
         diferencas = compare_metadata(MigrationContext.configure(con), e.metadata)
     eng.dispose()
     assert diferencas == []
+
+
+def test_migracao_0002_refaz_a_chave_e_junta_as_versoes_do_mesmo_ponto(url_banco: str) -> None:
+    """Banco de antes da correção: três versões de um intervalo de passos, cada uma com
+    uma chave que incluía o fim, e uma amostra de FC com tabela filha."""
+    db.desfazer(url_banco, "0001")
+    eng = sa.create_engine(url_banco)
+    t0 = datetime(2026, 12, 16, 13, 0, tzinfo=UTC)
+    fonte = {"platform": "HEALTH_CONNECT", "device": {"model": "sintetico"}}
+
+    def velha(tipo: str, ini: datetime, fim: datetime) -> str:
+        partes = [tipo, ini.isoformat(), fim.isoformat(), json.dumps(fonte, sort_keys=True)]
+        return "k:" + hashlib.sha256("|".join(partes).encode()).hexdigest()[:40]
+
+    def linha(chave: str, tipo: str, fim: datetime | None, apagada: bool) -> dict[str, Any]:
+        return {
+            "provider": PROVIDER,
+            "provider_record_id": chave,
+            "record_type": tipo,
+            "start_time": t0,
+            "end_time": fim,
+            "ref_time": t0,
+            "payload": {"dataSource": fonte},
+            "payload_hash": chave,
+            "deleted_at": t0 if apagada else None,
+        }
+
+    fins = [t0 + timedelta(minutes=m) for m in (5, 10, 15)]
+    passos = [linha(velha("steps", t0, f), "steps", f, i == 0) for i, f in enumerate(fins)]
+    fc = linha(velha("heart-rate", t0, t0), "heart-rate", None, False)
+    sono = linha("nome-da-api", "sleep", fins[0], False)
+    nomes = ", ".join(t.name for t in e.metadata.sorted_tables)
+    try:
+        with eng.begin() as con:
+            con.execute(sa.text(f"TRUNCATE {nomes} CASCADE"))
+            con.execute(sa.insert(e.records), [*passos, fc, sono])
+            con.execute(
+                sa.insert(e.heart_rate_samples).values(
+                    provider=PROVIDER, provider_record_id=fc["provider_record_id"], time=t0, bpm=70
+                )
+            )
+        db.migrar(url_banco)
+        with eng.connect() as con:
+            chaves = {
+                tipo: chave
+                for tipo, chave in con.execute(
+                    sa.select(e.records.c.record_type, e.records.c.provider_record_id)
+                )
+            }
+            fim = con.scalar(
+                sa.select(e.records.c.end_time).where(e.records.c.record_type == "steps")
+            )
+            amostra = con.scalar(sa.select(e.heart_rate_samples.c.provider_record_id))
+            sujos = set(con.scalars(sa.select(e.dirty_days.c.day)))
+        assert contar(eng, e.records) == 3
+        assert fim == fins[-1]
+        assert chaves["steps"] == chave_composta("steps", t0, t0, fonte)
+        assert chaves["heart-rate"] == chave_composta("heart-rate", t0, t0, fonte) == amostra
+        assert chaves["sleep"] == "nome-da-api"
+        assert date(2026, 12, 16) in sujos
+    finally:
+        with eng.begin() as con:
+            con.execute(sa.text(f"TRUNCATE {nomes} CASCADE"))
+        eng.dispose()
 
 
 def test_url_do_banco_aceita_os_formatos_da_hospedagem() -> None:

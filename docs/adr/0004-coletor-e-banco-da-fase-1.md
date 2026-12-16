@@ -15,8 +15,12 @@ e abre alerta.
    O coletor faz poucas chamadas por ciclo; assíncrono não compensa a complexidade.
    `DATABASE_URL` aceita `postgres://` e `postgresql://` (formato do Railway).
 2. **Chave estável por registro.** Sono e exercício têm `name` próprio na API e usam ele. Os
-   outros tipos usam `k:` mais um hash de tipo, início, fim e fonte. Assim a mesma leitura
-   sempre cai na mesma linha, de qualquer janela que venha.
+   outros tipos usam `k:` mais um hash de tipo, início e fonte. Assim a mesma leitura
+   sempre cai na mesma linha, de qualquer janela que venha. O fim ficava na chave até
+   16/12/2026, quando o teste com o celular real mostrou o problema: o Samsung Health grava
+   um intervalo de passos "em andamento" e estica o fim a cada sincronização, e cada versão
+   virava uma linha nova. Agora, com a mesma chave, vence a versão que termina mais tarde.
+   A migração 0002 refaz as chaves antigas e junta as versões repetidas.
 3. **Upsert que só escreve quando muda.** `ON CONFLICT DO UPDATE ... WHERE` o hash do payload
    mudou ou a linha estava apagada, e a versão nova não é mais velha (`updateTime`). Linha
    igual não é reescrita (testado com `xmin`), o que garante o critério das 3 coletas.

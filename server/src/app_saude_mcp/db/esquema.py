@@ -46,6 +46,7 @@ heart_rate_samples = sa.Table(
         ["provider", "provider_record_id"],
         ["records.provider", "records.provider_record_id"],
         ondelete="CASCADE",
+        onupdate="CASCADE",
     ),
     sa.Index("heart_rate_samples_tempo", "time"),
 )
@@ -62,6 +63,7 @@ sleep_stages = sa.Table(
         ["provider", "provider_record_id"],
         ["records.provider", "records.provider_record_id"],
         ondelete="CASCADE",
+        onupdate="CASCADE",
     ),
 )
 

@@ -43,13 +43,10 @@ def gravar_registros(
     if not registros:
         return set()
     dias: set[date] = set()
-    # Registros com id próprio da API (sono, exercício) podem mudar de horário: os dias
-    # antigos também precisam de recálculo.
-    nomeados = [
-        r.provider_record_id for r in registros if not r.provider_record_id.startswith("k:")
-    ]
+    # Um registro pode mudar de horário (sono e exercício com id próprio; um intervalo
+    # em andamento que cresce): os dias antigos também precisam de recálculo.
     antigos: dict[str, tuple[datetime | None, datetime | None, datetime]] = {}
-    for lote in _lotes(nomeados):
+    for lote in _lotes([r.provider_record_id for r in registros]):
         for linha in con.execute(
             sa.select(
                 e.records.c.provider_record_id,

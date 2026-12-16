@@ -14,7 +14,7 @@ from app_saude_mcp.coletor import repositorio as repo
 from app_saude_mcp.coletor.normalizar import normalizar_ponto, tipo_por_id
 from app_saude_mcp.config import ConfigColeta
 from app_saude_mcp.db import esquema as e
-from fake_google import FakeGoogle, gerar
+from fake_google import FakeGoogle, _intervalo, gerar
 
 AGORA = datetime(2026, 12, 16, 18, 0, tzinfo=UTC)
 FUSO = "America/Sao_Paulo"
@@ -230,3 +230,63 @@ def test_fc_do_treino_fica_amostra_por_amostra_e_cruza_com_a_sessao(
     guardadas = {linha.time: linha.bpm for linha in linhas}
     for i in range(45 * 12):
         assert guardadas[inicio + timedelta(seconds=5 * i)] == 100 + i % 80
+
+
+def test_intervalo_em_andamento_que_cresce_continua_uma_linha_so(
+    engine: sa.Engine, fake: FakeGoogle
+) -> None:
+    """O celular estica o fim de um intervalo de passos a cada sincronização.
+
+    Visto no aparelho real em 16/12/2026: cada versão virava uma linha nova.
+    """
+    relogio = Relogio(AGORA)
+    _coletar(engine, fake, relogio)
+    ultimo = max(fake.pontos["steps"], key=lambda p: p["steps"]["interval"]["endTime"])
+    linhas = contar(engine, e.records)
+    ativas = contar(engine, e.records, e.records.c.deleted_at.is_(None))
+
+    for _ in range(3):
+        intervalo = ultimo["steps"]["interval"]
+        t0 = datetime.fromisoformat(intervalo["startTime"])
+        t1 = datetime.fromisoformat(intervalo["endTime"]) + timedelta(minutes=3)
+        ultimo["steps"]["interval"] = _intervalo(t0, t1)
+        ultimo["steps"]["count"] = str(int(ultimo["steps"]["count"]) + 10)
+        relogio.avancar(minutes=20)
+        res = montar_coletor(engine, fake.transporte(), relogio, config=_config()).ciclo(
+            max_janelas_carga=0
+        )
+        assert res.status == "ok", res.erros
+        assert contar(engine, e.records) == linhas
+        assert contar(engine, e.records, e.records.c.deleted_at.is_(None)) == ativas
+
+    with engine.connect() as con:
+        fim = con.scalar(
+            sa.select(e.records.c.end_time).where(
+                e.records.c.record_type == "steps", e.records.c.start_time == t0
+            )
+        )
+    assert fim == t1
+
+
+def test_mesmo_inicio_e_fonte_na_mesma_leitura_fica_a_versao_mais_longa(
+    engine: sa.Engine, fake: FakeGoogle
+) -> None:
+    ponto = copy.deepcopy(
+        max(fake.pontos["steps"], key=lambda p: p["steps"]["interval"]["endTime"])
+    )
+    intervalo = ponto["steps"]["interval"]
+    t0 = datetime.fromisoformat(intervalo["startTime"])
+    t1 = datetime.fromisoformat(intervalo["endTime"]) + timedelta(minutes=5)
+    ponto["steps"]["interval"] = _intervalo(t0, t1)
+    fake.pontos["steps"].append(ponto)
+    _coletar(engine, fake, Relogio(AGORA))
+    with engine.connect() as con:
+        fins = list(
+            con.scalars(
+                sa.select(e.records.c.end_time).where(
+                    e.records.c.record_type == "steps", e.records.c.start_time == t0
+                )
+            )
+        )
+    assert len(fins) == len({f for f in fins})  # outras fontes podem começar junto
+    assert t1 in fins and datetime.fromisoformat(intervalo["endTime"]) not in fins

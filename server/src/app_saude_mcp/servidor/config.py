@@ -28,8 +28,13 @@ from ..config import ErroConfiguracao
 from ..fase0 import FUSO_PADRAO
 
 ESCOPO_LEITURA = "health:read"
+#: Gravar e apagar refeições no Google Health (ADR 0007). Separado da leitura: um token só
+#: com ``health:read`` continua sem poder mudar nada.
+ESCOPO_ESCRITA_NUTRICAO = "nutrition:write"
 ESCOPO_OFFLINE = "offline_access"
-ESCOPOS = (ESCOPO_LEITURA, ESCOPO_OFFLINE)
+ESCOPOS = (ESCOPO_LEITURA, ESCOPO_ESCRITA_NUTRICAO, ESCOPO_OFFLINE)
+#: O que o servidor anuncia como escopos do recurso MCP (401 e metadados do recurso).
+ESCOPOS_RECURSO = (ESCOPO_LEITURA, ESCOPO_ESCRITA_NUTRICAO)
 
 REDIRECTS_PADRAO = (
     # Claude na web, no app e no celular.

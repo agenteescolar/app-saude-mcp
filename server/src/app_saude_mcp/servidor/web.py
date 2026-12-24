@@ -29,7 +29,7 @@ from ..coletor import repositorio as repo
 from ..coletor.alertas import ALERTA_DESCONECTADO
 from ..db import esquema as e
 from ..fase0 import google_health as gh
-from .config import ConfigServidor
+from .config import ESCOPO_ESCRITA_NUTRICAO, ConfigServidor
 from .oauth import ProvedorOAuth, hash_segredo
 from .passkey import SESSAO_TTL, Passkeys
 
@@ -143,9 +143,19 @@ class Web:
                 'desta instalação em <a href="/admin">/admin</a> e depois volte e conecte de novo.</p>'
             )
             return _pagina("Entrar", corpo, nome)
+        if ESCOPO_ESCRITA_NUTRICAO in (dados.get("scopes") or []):
+            acesso = (
+                "quer <strong>ler</strong> os dados de saúde desta instalação e "
+                "<strong>gravar e apagar refeições</strong> no seu Google Health. Ele não "
+                "consegue mudar nenhum outro dado."
+            )
+        else:
+            acesso = (
+                "quer <strong>ler</strong> os dados de saúde desta instalação. Nada pode ser "
+                "alterado ou apagado por esse acesso."
+            )
         corpo = f"""<h1>Conectar aos seus dados de saúde</h1>
-<p><strong>{html.escape(str(cliente))}</strong> quer <strong>ler</strong> os dados de
-saúde desta instalação. Nada pode ser alterado ou apagado por esse acesso.</p>
+<p><strong>{html.escape(str(cliente))}</strong> {acesso}</p>
 <p>Depois do login, o navegador volta para <strong>{html.escape(destino)}</strong>.</p>
 <div id="acoes" data-pedido="{html.escape(pedido)}">
 <button id="entrar-passkey" class="principal">Entrar com passkey</button>
@@ -381,7 +391,7 @@ entre com a conta dona dos dados. 2. No fim, o navegador mostra erro em 127.0.0.
             cliente = self._cliente_google()
         except gh.ErroGoogle as erro:
             return self._erro(str(erro))
-        pedido = gh.montar_pedido_login(cliente)
+        pedido = gh.montar_pedido_login(cliente, gh.SCOPES_SERVIDOR)
         agora = datetime.now(UTC)
 
         def gravar() -> None:
@@ -429,13 +439,19 @@ entre com a conta dona dos dados. 2. No fim, o navegador mostra erro em 127.0.0.
                     con, str(token["refresh_token"]), str(token.get("scope", "")), mestra, agora
                 )
                 repo.resolver_alerta(con, ALERTA_DESCONECTADO, agora)
-            faltando = gh.escopos_faltando(token)
+            faltando = gh.escopos_faltando(token, gh.SCOPES_SERVIDOR)
             mensagem = "Google conectado. A coleta começa no próximo ciclo."
             if token.get("refresh_token_expires_in"):
                 dias = int(token["refresh_token_expires_in"]) // 86_400
                 mensagem += (
                     f" Atenção: o Google disse que este login vale só {dias} dia(s), porque o "
                     "app está em modo Teste (veja a ADR 0003)."
+                )
+            if gh.SCOPE_NUTRICAO_ESCRITA in faltando:
+                faltando.remove(gh.SCOPE_NUTRICAO_ESCRITA)
+                mensagem += (
+                    " A permissão de gravar alimentação não foi marcada: a coleta segue, mas "
+                    "registrar_refeicao vai recusar até você conectar de novo e marcar essa."
                 )
             if faltando:
                 mensagem += f" Faltaram {len(faltando)} permissões; os tipos delas vão falhar."
@@ -459,8 +475,8 @@ entre com a conta dona dos dados. 2. No fim, o navegador mostra erro em 127.0.0.
 
     async def inicio(self, request: Request) -> Response:
         corpo = f"""<h1>{html.escape(self.config.nome)}</h1>
-<p>Servidor pessoal e só de leitura que deixa o Claude ou o ChatGPT consultarem dados
-de saúde de uma pessoa, com o consentimento dela.</p>
+<p>Servidor pessoal que deixa o Claude ou o ChatGPT consultarem dados de saúde de uma
+pessoa, e registrar as refeições dela, com o consentimento dela.</p>
 <p><a href="/admin">Administração</a></p>"""
         return _pagina("Início", corpo, self.config.nome)
 
@@ -470,8 +486,9 @@ de saúde de uma pessoa, com o consentimento dela.</p>
 código aberto. Cada instalação pertence a uma única pessoa, que é dona dos dados e a única
 que consegue autorizar o acesso, com a passkey dela.</p>
 <p>O servidor lê os dados de saúde dessa pessoa na Google Health API (com o consentimento
-dela no Google), guarda uma cópia no banco desta instalação e oferece ferramentas só de
-leitura para assistentes como o Claude e o ChatGPT.</p>"""
+dela no Google), guarda uma cópia no banco desta instalação e oferece ferramentas de
+leitura para assistentes como o Claude e o ChatGPT. Se a pessoa autorizar, também grava no
+Google Health as refeições que ela pedir para registrar.</p>"""
         return _pagina("Sobre", corpo, self.config.nome)
 
     async def privacidade(self, request: Request) -> Response:
@@ -481,11 +498,15 @@ anúncios, venda ou compartilhamento de dados com terceiros.</p>
 <p><strong>O que é lido do Google:</strong> os tipos de dado de saúde que a pessoa autorizou
 na tela de consentimento do Google (atividade, sono, frequência cardíaca, medidas). O uso é
 só exibir e resumir esses dados para a própria pessoa.</p>
+<p><strong>O que é gravado no Google:</strong> só se a pessoa autorizar a permissão de
+nutrição, as refeições que ela pedir ao assistente para registrar (nome, horário, calorias e
+macronutrientes). O servidor só apaga ou substitui o que ele mesmo gravou.</p>
 <p><strong>Onde fica:</strong> no banco de dados desta instalação. O token do Google fica
 cifrado. Os registros de acesso guardam qual ferramenta foi usada e quantas linhas saíram,
 sem os valores.</p>
 <p><strong>Quem acessa:</strong> o assistente que a pessoa conectar (Claude ou ChatGPT),
-depois do login com a passkey dela, e só para leitura. O que o assistente lê passa a fazer
+depois do login com a passkey dela: para leitura e, se ela autorizar nesse login, para
+registrar refeições. O que o assistente lê passa a fazer
 parte da conversa nele, sob a política desse serviço.</p>
 <p><strong>Como apagar:</strong> a pessoa pode revogar o acesso em
 myaccount.google.com/permissions, desconectar o assistente e apagar o banco desta

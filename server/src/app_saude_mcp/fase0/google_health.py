@@ -42,6 +42,14 @@ SCOPE_SONO = _SCOPE_PREFIX + "sleep.readonly"
 #: Só leitura e só o que a fase 0 usa.
 SCOPES: tuple[str, ...] = (SCOPE_ATIVIDADE, SCOPE_METRICAS, SCOPE_SONO)
 
+#: Gravar registros de alimentação (``nutrition-log``). Pela descoberta v4 (revisão
+#: 20261217), é este escopo que libera create, get, list e batchDelete de nutrição; ele só
+#: mexe no que este app gravou. Fica fora de ``SCOPES``: a fase 0 e o coletor só leem.
+SCOPE_NUTRICAO_ESCRITA = _SCOPE_PREFIX + "nutrition.writeonly"
+
+#: O que o login pela administração do servidor pede (ADR 0007).
+SCOPES_SERVIDOR: tuple[str, ...] = (*SCOPES, SCOPE_NUTRICAO_ESCRITA)
+
 #: Um cliente OAuth do tipo "App para computador" aceita qualquer porta de loopback.
 #: O navegador do celular não vai abrir esse endereço, e não precisa: o código fica na
 #: barra de endereço e o usuário cola a URL inteira no terminal.
@@ -350,6 +358,28 @@ class ClienteGoogleHealth:
             if not token:
                 return
         raise ErroGoogle(f"{tipo.id}: mais de {_MAX_PAGINAS} páginas; use uma janela menor.")
+
+    def criar_ponto(self, tipo_id: str, ponto: Mapping[str, Any]) -> dict[str, Any]:
+        """users.dataTypes.dataPoints.create: devolve a Operation (``done``, ``response``)."""
+        return self.chamar("POST", f"users/me/dataTypes/{tipo_id}/dataPoints", corpo=ponto)
+
+    def apagar_pontos(self, tipo_id: str, nomes: Sequence[str]) -> dict[str, Any]:
+        """users.dataTypes.dataPoints.batchDelete pelos nomes dos pontos."""
+        return self.chamar(
+            "POST",
+            f"users/me/dataTypes/{tipo_id}/dataPoints:batchDelete",
+            corpo={"names": list(nomes)},
+        )
+
+    def listar_pagina(self, tipo_id: str, filtro: str, tamanho: int = 100) -> list[dict[str, Any]]:
+        """Uma página de dataPoints.list, para conferências pequenas."""
+        pagina = self.chamar(
+            "GET",
+            f"users/me/dataTypes/{tipo_id}/dataPoints",
+            params={"filter": filtro, "pageSize": tamanho},
+        )
+        pontos = pagina.get("dataPoints", [])
+        return [p for p in pontos if isinstance(p, dict)]
 
     def rollup_diario(self, tipo: TipoDado, inicio: date, fim: date) -> list[dict[str, Any]]:
         """users.dataTypes.dataPoints.dailyRollUp em blocos de até 14 dias, [inicio, fim)."""

@@ -1,6 +1,6 @@
 # app-saude-mcp
 
-Servidor MCP, só de leitura, que leva os dados de saúde da pulseira (Samsung Health →
+Servidor MCP que leva os dados de saúde da pulseira (Samsung Health →
 Health Connect no Android) até o Claude.
 
 O projeto está na **fase 2**: o servidor MCP com login por passkey, publicado no Railway
@@ -76,10 +76,13 @@ Os nomes dos menus mudam com o tempo; se algum não bater, procure pelo termo em
    - **Branding:** nome do app e seu e-mail de suporte.
    - **Público:** tipo **Externo**, status **Teste**, e adicione a sua conta Google em
      **Usuários de teste**.
-   - **Acesso a dados:** adicione só estes três escopos de leitura:
+   - **Acesso a dados:** adicione estes três escopos de leitura:
      - `https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly`
      - `https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly`
      - `https://www.googleapis.com/auth/googlehealth.sleep.readonly`
+
+     Para o servidor da fase 2 gravar refeições (ADR 0007), adicione também
+     `https://www.googleapis.com/auth/googlehealth.nutrition.writeonly`.
 4. Em **Clientes › Criar cliente**, escolha o tipo **App para computador**. Guarde o
    **ID do cliente** e a **chave secreta do cliente**. Não cole os dois em nenhum arquivo do
    repositório.
@@ -267,9 +270,13 @@ O servidor (`uv run servidor rodar`) junta tudo num serviço só: o MCP em `/mcp
 OAuth com passkey, a página de administração em `/admin` e o coletor a cada 30 minutos. As
 decisões estão no [ADR 0005](docs/adr/0005-servidor-mcp-e-login-da-fase-2.md).
 
-As 8 ferramentas, todas só de leitura: `get_sync_status`, `list_metrics`,
-`get_daily_summary`, `get_timeseries`, `get_sleep`, `get_workouts`, `compare_periods` e
-`get_records`.
+As 8 ferramentas de leitura: `get_sync_status`, `list_metrics`, `get_daily_summary`,
+`get_timeseries`, `get_sleep`, `get_workouts`, `compare_periods` e `get_records`.
+
+E 2 de escrita, que só funcionam para um token com o escopo `nutrition:write` e um Google
+conectado com a permissão de nutrição: `registrar_refeicao` (grava uma refeição no Google
+Health; a mesma chave com os mesmos valores não duplica) e `apagar_refeicao`. Decisões no
+[ADR 0007](docs/adr/0007-refeicoes-no-google-health.md).
 
 ### Variáveis do serviço
 
@@ -312,7 +319,7 @@ A passkey fica presa ao domínio, então cada instalação tem o seu.
 
 1. **Inspector:** `npx @modelcontextprotocol/inspector`, transporte Streamable HTTP, URL
    `https://SEU-DOMINIO/mcp`, **Connect**. Depois do login, **Tools › List Tools** mostra as
-   8, e cada uma responde sem erro de esquema.
+   10, e cada uma responde sem erro de esquema.
 2. **Claude:** pergunte "quantos passos fiz ontem" e compare com o Samsung Health. Uma hora
    depois, pergunte de novo: o Claude renova o token sem pedir login.
 3. **Tokens recusados:** os testes `test_tokens_recusados` cobrem audiência errada, vencido e

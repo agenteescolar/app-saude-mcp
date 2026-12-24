@@ -24,12 +24,14 @@ from mcp.client.streamable_http import streamable_http_client
 from apoio import Relogio, conectar_google, montar_coletor
 from app_saude_mcp.config import ConfigColeta
 from app_saude_mcp.db import esquema as e
+from app_saude_mcp.fase0 import google_health as gh
 from app_saude_mcp.servidor.app import LimiteFalhas, criar_app
 from app_saude_mcp.servidor.config import REDIRECTS_PADRAO, ConfigServidor, redirect_permitido
 from app_saude_mcp.servidor.oauth import ProvedorOAuth, hash_segredo
 from app_saude_mcp.servidor.passkey import Passkeys
 from app_saude_mcp.servidor.web import Web
 from autenticador import Autenticador
+from fake_escrita import FakeEscrita, acesso, conectar
 from fake_google import FakeGoogle, gerar
 
 URL = "http://localhost:8000"
@@ -225,19 +227,19 @@ async def test_descoberta(amb: Ambiente) -> None:
     assert r.status_code == 401
     cab = r.headers["www-authenticate"]
     assert f'resource_metadata="{URL}/.well-known/oauth-protected-resource/mcp"' in cab
-    assert 'scope="health:read"' in cab
+    assert 'scope="health:read nutrition:write"' in cab
 
     prm = (await amb.http.get("/.well-known/oauth-protected-resource/mcp")).json()
     assert prm["resource"] == URL + "/mcp"
     assert [s.rstrip("/") for s in prm["authorization_servers"]] == [URL]
-    assert prm["scopes_supported"] == ["health:read"]
+    assert prm["scopes_supported"] == ["health:read", "nutrition:write"]
 
     asm = (await amb.http.get("/.well-known/oauth-authorization-server")).json()
     assert asm["issuer"].rstrip("/") == URL
     assert asm["client_id_metadata_document_supported"] is True
     assert "none" in asm["token_endpoint_auth_methods_supported"]
     assert asm["code_challenge_methods_supported"] == ["S256"]
-    assert set(asm["scopes_supported"]) == {"health:read", "offline_access"}
+    assert set(asm["scopes_supported"]) == {"health:read", "nutrition:write", "offline_access"}
     assert "authorization_response_iss_parameter_supported" not in asm
 
 
@@ -289,7 +291,7 @@ async def test_fluxo_completo_e_passos_de_ontem(amb: Ambiente) -> None:
 
     async with _cliente_mcp(amb, tok["access_token"]) as mcp:
         nomes = [t.name for t in (await mcp.list_tools()).tools]
-        assert len(nomes) == 8
+        assert len(nomes) == 10
         resultado = await mcp.call_tool(
             "get_daily_summary",
             {"start_date": ontem.isoformat(), "end_date": ontem.isoformat(), "metrics": ["steps"]},
@@ -555,10 +557,15 @@ async def test_conectar_google_pela_administracao(engine: sa.Engine) -> None:
         )
         r = await a.post_json("/admin/google/iniciar", {})
         assert r.status_code == 200, r.text
-        state = parse_qs(urlsplit(r.json()["url"]).query)["state"][0]
+        pedido = parse_qs(urlsplit(r.json()["url"]).query)
+        state = pedido["state"][0]
+        # leitura da coleta + gravar alimentação (ADR 0007)
+        assert set(pedido["scope"][0].split()) == set(gh.SCOPES_SERVIDOR)
+        assert gh.SCOPE_NUTRICAO_ESCRITA in pedido["scope"][0]
         volta = f"http://localhost/?state={state}&code=codigo-sintetico"
         r = await a.post_json("/admin/google/concluir", {"url": volta})
         assert r.status_code == 200, r.text
+        assert "gravar alimentação não foi marcada" in r.json()["mensagem"]
         assert trocas and trocas[0][0] == "codigo-sintetico"
         with engine.connect() as con:
             assert (
@@ -612,3 +619,55 @@ def test_limite_de_falhas_esquece_depois_da_janela() -> None:
 )
 def test_redirects_permitidos(uri: str, ok: bool) -> None:
     assert redirect_permitido(uri, REDIRECTS_PADRAO) is ok
+
+
+# ---------------------------------------------------------------------- escrita (ADR 0007)
+
+
+@pytest.mark.anyio
+async def test_escopo_de_escrita_aparece_no_login_e_libera_a_ferramenta(
+    engine: sa.Engine,
+) -> None:
+
+    fake = FakeEscrita()
+    conectar(engine, datetime.now(UTC))
+    config = ConfigServidor(url_publica=URL, codigo_cadastro=CODIGO)
+    relogio = Relogio2()
+    provedor = ProvedorOAuth(engine, config, agora=relogio.agora)
+    passkeys = Passkeys(engine, config, agora=relogio.agora)
+    app = criar_app(
+        engine,
+        config,
+        provedor=provedor,
+        passkeys=passkeys,
+        web=Web(engine, config, provedor, passkeys),
+        coletor=False,
+        acesso_google=acesso(fake),
+    )
+    async with (
+        app.router.lifespan_context(app),
+        httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url=URL) as http,
+    ):
+        a = Ambiente(app, http, engine, relogio, provedor, Autenticador(URL, "localhost"), {})
+        await _cadastrar_passkey(a)
+
+        # só leitura: a página diz que nada muda e a ferramenta recusa
+        _, leitura = await _tokens(a)
+        assert leitura["scope"] == "health:read"
+        args = {"data": "2026-12-24", "hora": "12:00", "nome": "Salada", "kcal": 90}
+        async with _cliente_mcp(a, leitura["access_token"]) as mcp:
+            r = await mcp.call_tool("registrar_refeicao", args)
+        assert r.is_error and fake.pontos == {}
+
+        # com o escopo de escrita: a página avisa e a gravação passa
+        client_id = await _registrar(a)
+        _, desafio = _pkce()
+        pedido = await _autorizar(a, client_id, desafio, scope="health:read nutrition:write")
+        pagina = await a.http.get(pedido.headers["location"])
+        assert "gravar e apagar refeições" in pagina.text
+        _, escrita = await _tokens(a, scope="health:read nutrition:write offline_access")
+        assert set(escrita["scope"].split()) == {"health:read", "nutrition:write", "offline_access"}
+        async with _cliente_mcp(a, escrita["access_token"]) as mcp:
+            r = await mcp.call_tool("registrar_refeicao", args)
+        assert not r.is_error, r.content
+        assert len(fake.pontos) == 1

@@ -30,6 +30,7 @@ ORDEM = [
     "compare_periods",
     "get_records",
 ]
+ESCRITA = ["registrar_refeicao", "apagar_refeicao"]
 
 
 @pytest.fixture(scope="module")
@@ -68,10 +69,14 @@ async def _chamar(banco: sa.Engine, nome: str, **args: Any) -> Any:
 async def test_lista_em_ordem_fixa_so_leitura_e_com_esquema(banco: sa.Engine) -> None:
     async with Client(criar_mcp(banco, FUSO)) as cliente:
         ferramentas = (await cliente.list_tools()).tools
-    assert [t.name for t in ferramentas] == ORDEM
+    assert [t.name for t in ferramentas] == ORDEM + ESCRITA
     for t in ferramentas:
-        assert t.annotations and t.annotations.read_only_hint is True
-        assert t.annotations.open_world_hint is False
+        assert t.annotations
+        if t.name in ESCRITA:
+            assert t.annotations.read_only_hint is False
+        else:
+            assert t.annotations.read_only_hint is True
+            assert t.annotations.open_world_hint is False
         assert t.output_schema and t.output_schema["type"] == "object"
         assert t.description and len(t.description) < 250
 

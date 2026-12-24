@@ -41,10 +41,11 @@ from starlette.routing import BaseRoute, Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from .config import ESCOPO_LEITURA, ESCOPO_OFFLINE, ESCOPOS, ConfigServidor
+from .config import ESCOPO_LEITURA, ESCOPO_OFFLINE, ESCOPOS, ESCOPOS_RECURSO, ConfigServidor
 from .ferramentas import criar_mcp
 from .oauth import ProvedorOAuth
 from .passkey import Passkeys
+from .refeicoes import AcessoGoogle
 from .web import Web
 
 log = logging.getLogger(__name__)
@@ -64,7 +65,7 @@ class ExigirToken(RequireAuthMiddleware):
         partes = [f'error="{error}"', f'error_description="{description}"']
         if self.resource_metadata_url:
             partes.append(f'resource_metadata="{self.resource_metadata_url}"')
-        partes.append(f'scope="{ESCOPO_LEITURA}"')
+        partes.append(f'scope="{" ".join(ESCOPOS_RECURSO)}"')
         corpo = (
             '{"error": "%s", "error_description": "%s"}' % (error, description)  # noqa: UP031
         ).encode()
@@ -239,12 +240,13 @@ def criar_app(
     web: Web | None = None,
     coletor: bool | None = None,
     hosts_extras: tuple[str, ...] = (),
+    acesso_google: AcessoGoogle | None = None,
 ) -> Starlette:
     provedor = provedor or ProvedorOAuth(engine, config)
     passkeys = passkeys or Passkeys(engine, config)
     web = web or Web(engine, config, provedor, passkeys)
 
-    mcp = criar_mcp(engine, config.fuso, config.nome)
+    mcp = criar_mcp(engine, config.fuso, config.nome, acesso_google)
     seguranca = TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
         allowed_hosts=[config.host, *hosts_extras],
@@ -276,7 +278,7 @@ def criar_app(
     rotas_recurso = create_protected_resource_routes(
         resource_url=AnyHttpUrl(config.url_mcp),
         authorization_servers=[AnyHttpUrl(config.url_publica)],
-        scopes_supported=[ESCOPO_LEITURA],
+        scopes_supported=list(ESCOPOS_RECURSO),
         resource_name=config.nome,
     )
     mcp_asgi: ASGIApp = AuthenticationMiddleware(

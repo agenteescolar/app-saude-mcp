@@ -263,3 +263,22 @@ audit_log = sa.Table(
     sa.Column("duration_ms", sa.Integer, nullable=False),
     sa.Index("audit_log_quando", "at"),
 )
+
+# --------------------------------------------------------------------------- Escrita no Google
+# Refeições gravadas no Google Health pelo MCP (ADR 0007). Uma linha por refeição, pela chave
+# que o cliente dá (a mesma do painel). Guarda o nome do dataPoint para poder apagar e o hash do
+# que foi enviado para não gravar de novo a mesma coisa. Os valores nutricionais não ficam aqui.
+
+google_refeicoes = sa.Table(
+    "google_refeicoes",
+    metadata,
+    sa.Column("chave", sa.Text, primary_key=True),
+    sa.Column("estado", sa.Text, nullable=False),
+    sa.Column("data_point", sa.Text),
+    sa.Column("conteudo_hash", sa.Text),
+    sa.Column("inicio", TZ),
+    sa.Column("nome_exibido", sa.Text),
+    sa.Column("criado_em", TZ, nullable=False, server_default=_agora),
+    sa.Column("atualizado_em", TZ, nullable=False, server_default=_agora),
+    sa.CheckConstraint("estado IN ('pendente', 'gravada')", name="google_refeicoes_estado"),
+)
